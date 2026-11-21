@@ -14,8 +14,7 @@ def main(args):
         num_envs = 1,
         seed = 0,
         device = ppo.DEFAULT_DEVICE,
-        make_actor = lambda o, a: ppo.SimpleActor(o, a),
-        make_critic = lambda o: ppo.SimpleCritic(o)
+        network="simple"
     )
 
     trainer = ppo.PPOTrainer(env_name, ppoTrainerConfig)

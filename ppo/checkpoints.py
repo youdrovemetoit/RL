@@ -11,7 +11,7 @@ class ResumeConfigWarning(UserWarning):
 # Resuming with different values for these would silently corrupt the run: the RMS state, LR schedule and step
 # accounting in the checkpoint all assume them
 RESUME_MUST_MATCH = {
-    "config":      {"num_envs"},
+    "config":      {"num_envs", "network", "network_kwargs", "env_wrappers"},
     "trainConfig": {"total_steps", "rollout_steps", "normalise_reward", "normalise_observations"},
 }
 # Bookkeeping fields that are expected to differ between a run and its resume

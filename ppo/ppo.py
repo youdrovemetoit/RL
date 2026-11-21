@@ -1,17 +1,15 @@
 import numpy as np
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
-from torch.distributions import Categorical
 import gymnasium as gym
 from dataclasses import dataclass, field
 from typing import List, Callable, Dict, Optional
 from collections import deque
 import random
 from .checkpoints import CheckpointManager
-from .networks import SimpleActor, SimpleCritic
-
-DEFAULT_DEVICE="cpu"
+from .config import PPOTrainerConfig, PPOTrainerTrainConfig, PPOTrainerPPOUpdateConfig
+from .networks import NETWORKS
+from .envs import get_env_callback
 
 @dataclass
 class Rollout:
@@ -244,49 +242,6 @@ def compute_gae(
         
     return advantages, returns
 
-@dataclass(slots=True)
-class PPOTrainerConfig:
-    """Basic parameters for the PPOTrainer class
-    """
-    num_envs: int = 1
-    async_envs: bool = False
-    seed: int = 0
-    device: str = DEFAULT_DEVICE
-    run_dir: Optional[str] = None
-    make_env_callback: Optional[Callable] = None    # Called for each env after creation, for additional gym wrappers, etc
-    make_actor: Optional[Callable] = None
-    make_critic: Optional[Callable] = None
-
-@dataclass(slots=True)
-class PPOTrainerTrainConfig:
-    """Common RL training paramters
-    """
-    total_steps: int = 50_000
-    rollout_steps: int = 512
-    verbose: bool = True
-    lr: float = 2.5e-4
-    adam_eps: float = 1e-8
-    normalise_reward: bool = False
-    normalise_observations: bool = False
-    obs_clip: Optional[float] = 10.0 # None disables clipping
-    gamma: float = 0.99
-    checkpoint_every: Optional[int] = None
-
-@dataclass(slots=True)
-class PPOTrainerPPOUpdateConfig:
-    """PPO focused training parameters
-    """
-    clip_eps: float = 0.2
-    epochs: int = 4
-    minibatch_size: int = 64
-    norm_adv: bool = True
-    clip_vloss: bool = True
-    max_grad_norm: float = 0.5
-    ent_coef: float = 0.01
-    target_kl: Optional[float] = None
-    lam: float = 0.95    
-    vf_coef: float = 0.5
-
 def ppo_update(batch, actor, critic, opt, trainConfig: PPOTrainerTrainConfig, ppoConfig: PPOTrainerPPOUpdateConfig):
     """PPO Update
     """
@@ -435,9 +390,10 @@ class PPOTrainer:
         self.seed = config.seed
         self.device = config.device
         self.run_dir = config.run_dir
-        self.make_env_callback = config.make_env_callback
-        self.make_actor = config.make_actor
-        self.make_critic = config.make_critic
+        self.network = config.network
+        self.network_kwargs = config.network_kwargs
+        self.env_wrappers = config.env_wrappers
+        self.make_env_callback = get_env_callback(self.config.env_wrappers)
         
         # Set the seeds; they must be set before the actor/critic are created due to random layer initialisation
         torch.manual_seed(self.seed)
@@ -448,8 +404,12 @@ class PPOTrainer:
         self.env = make_envs(env_id, num_envs=self.num_envs, async_envs=self.async_envs, seed=self.seed, make_env_callback=self.make_env_callback)
 
         # Create the actor/critic architectures
-        self.actor = self.make_actor(self.env.single_observation_space, self.env.single_action_space).to(self.device)
-        self.critic = self.make_critic(self.env.single_observation_space).to(self.device)
+        if self.network not in NETWORKS:
+            raise KeyError(f"Unknown network '{self.network}'. Registered: {list(NETWORKS)}. "
+                           "Did you import the module that registers it?")
+        self.actor, self.critic = NETWORKS[self.network](self.env.single_observation_space, self.env.single_action_space, **self.network_kwargs)
+        self.actor.to(self.device)
+        self.critic.to(self.device)
         
         # Create the checkpoint manager
         self.checkpoint_manager = CheckpointManager(self)

@@ -92,6 +92,11 @@ class Critic(nn.Module):
     def forward(self, x):
         return self.net(x).squeeze(-1)
 
+# Register the test networks so configs can refer to them by name
+@ppo.register_network("test_mlp")
+def make_test_mlp(obs_space, action_space, **kwargs):
+    return Actor(obs_space, action_space, **kwargs), Critic(obs_space, **kwargs)
+
 class PPOTest(unittest.TestCase):
     
     def test_collect_rollout_truncation(self):
@@ -139,8 +144,7 @@ class PPOTest(unittest.TestCase):
         ppoTrainerConfig.num_envs = 1
         ppoTrainerConfig.seed = 0
         ppoTrainerConfig.device = "cpu"
-        ppoTrainerConfig.make_actor = lambda o, a: Actor(o, a)
-        ppoTrainerConfig.make_critic = lambda o: Critic(o)
+        ppoTrainerConfig.network = "test_mlp"
     
         trainer = ppo.PPOTrainer(env_name, ppoTrainerConfig)
     
@@ -178,8 +182,7 @@ class PPOTest(unittest.TestCase):
         config.num_envs = 2
         config.seed = seed
         config.run_dir = run_dir
-        config.make_actor = lambda o, a: Actor(o, a)
-        config.make_critic = lambda o: Critic(o)
+        config.network = "test_mlp"
         return ppo.PPOTrainer("CartPole-v1", config)
     
     def make_train_config(self, total_steps: int, norm_obs: bool, norm_reward: bool, checkpoint_every: int):

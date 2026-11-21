@@ -2,6 +2,24 @@ import numpy as np
 import torch
 import torch.nn as nn
 from torch.distributions import Categorical
+from typing import List, Callable, Dict, Optional
+
+NETWORKS: dict[str, Callable] = {}
+
+def register_network(name: str):
+    def deco(fn):
+        NETWORKS[name] = fn
+        return fn
+    return deco
+
+@register_network("simple")
+def make_simple(obs_space, action_space, **kwargs):
+    return SimpleActor(obs_space, action_space, **kwargs), SimpleCritic(obs_space, **kwargs)
+
+@register_network("vision")
+def make_vision(obs_space, action_space, **kwargs):
+    cnn = CNNEncoder()
+    return VisionActor(obs_space, action_space, cnn, **kwargs), VisionCritic(obs_space, cnn, **kwargs)
 
 def layer_init(layer: nn.Linear, std: float = np.sqrt(2), bias: float = 0.0):
     """Initialises a layer"""
