@@ -1,0 +1,37 @@
+{
+  "config": {
+    "env_id": "LunarLander-v3",
+    "num_envs": 4,
+    "async_envs": false,
+    "seed": 0,
+    "device": "cpu",
+    "run_dir": null,
+    "network": "simple",
+    "network_kwargs": {},
+    "env_wrappers": []
+  },
+  "trainConfig": {
+    "total_steps": 1000000,
+    "rollout_steps": 128,
+    "verbose": true,
+    "lr": 0.00025,
+    "adam_eps": 1e-05,
+    "normalise_reward": false,
+    "normalise_observations": false,
+    "obs_clip": 10.0,
+    "gamma": 0.99,
+    "checkpoint_every": 50
+  },
+  "updateConfig": {
+    "clip_eps": 0.2,
+    "epochs": 4,
+    "minibatch_size": 128,
+    "norm_adv": true,
+    "clip_vloss": true,
+    "max_grad_norm": 0.5,
+    "ent_coef": 0.01,
+    "target_kl": null,
+    "lam": 0.95,
+    "vf_coef": 0.5
+  }
+}

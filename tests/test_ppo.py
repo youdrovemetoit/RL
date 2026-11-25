@@ -145,8 +145,9 @@ class PPOTest(unittest.TestCase):
         ppoTrainerConfig.seed = 0
         ppoTrainerConfig.device = "cpu"
         ppoTrainerConfig.network = "test_mlp"
+        ppoTrainerConfig.env_id = env_name
     
-        trainer = ppo.PPOTrainer(env_name, ppoTrainerConfig)
+        trainer = ppo.PPOTrainer(ppoTrainerConfig)
     
         trainConfig = ppo.PPOTrainerTrainConfig()
         trainConfig.total_steps = 4 * 512
@@ -171,7 +172,7 @@ class PPOTest(unittest.TestCase):
         # Do two runs and check they have the same output when their seeds are the same
         run = trainer.train(trainConfig, ppoConfig)['returns']
         
-        trainer = ppo.PPOTrainer(env_name, ppoTrainerConfig)
+        trainer = ppo.PPOTrainer(ppoTrainerConfig)
         run2 = trainer.train(trainConfig, ppoConfig)['returns']
         
         self.assertNotEqual(len(run), 0)
@@ -183,7 +184,8 @@ class PPOTest(unittest.TestCase):
         config.seed = seed
         config.run_dir = run_dir
         config.network = "test_mlp"
-        return ppo.PPOTrainer("CartPole-v1", config)
+        config.env_id = "CartPole-v1"
+        return ppo.PPOTrainer(config)
     
     def make_train_config(self, total_steps: int, norm_obs: bool, norm_reward: bool, checkpoint_every: int):
         train_config = ppo.PPOTrainerTrainConfig()

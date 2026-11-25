@@ -350,11 +350,11 @@ def ppo_update(batch, actor, critic, opt, trainConfig: PPOTrainerTrainConfig, pp
         'epochs_used':epochs_used}
 
 class PPOTrainer:
-    def __init__(self, env_id: str, config: PPOTrainerConfig):
+    def __init__(self, config: PPOTrainerConfig):
         self.config = config
-        self.env_id = env_id
         
         # Get the PPO setup from the passed in config
+        self.env_id = config.env_id
         self.num_envs = config.num_envs
         self.async_envs = config.async_envs
         self.seed = config.seed
@@ -371,7 +371,7 @@ class PPOTrainer:
         random.seed(self.seed)
         
         # Create environment and store obs and action spaces
-        self.env = make_envs(env_id, num_envs=self.num_envs, async_envs=self.async_envs, seed=self.seed, make_env_callback=self.make_env_callback)
+        self.env = make_envs(self.env_id, num_envs=self.num_envs, async_envs=self.async_envs, seed=self.seed, make_env_callback=self.make_env_callback)
 
         # Create the actor/critic architectures
         if self.network not in NETWORKS:

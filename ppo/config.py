@@ -9,6 +9,7 @@ DEFAULT_DEVICE="cpu"
 class PPOTrainerConfig:
     """Basic parameters for the PPOTrainer class
     """
+    env_id: str = ""
     num_envs: int = 1
     async_envs: bool = False
     seed: int = 0
@@ -55,7 +56,7 @@ def configsToJson(config: PPOTrainerConfig, trainConfig: PPOTrainerTrainConfig, 
         "updateConfig": dataclasses.asdict(updateConfig)
     }
     
-    out = json.dumps(json_data)
+    out = json.dumps(json_data, indent=2)
     return out
 
 def configsFromJson(json_str):
