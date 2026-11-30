@@ -47,18 +47,20 @@ def main(argv=None):
     with open(args.config) as f:
         setupConfig, trainConfig, updateConfig = config.configsFromJson(f.read())
 
+    # Perform any overrides
     setupConfig, trainConfig, updateConfig = updateConfigs(
         setupConfig, trainConfig, updateConfig, args.seed, args.env, args.device, args.total_steps, args.run_dir)
 
+    # Check we have an environment set
     if not setupConfig.env_id:
         parser.error("no env_id in the config file; pass one with --env")
 
+    # Run the training
     start_time = timeit.default_timer()
-
     trainer = ppo.PPOTrainer(setupConfig)
     trainer.train(trainConfig, updateConfig, args.resume_from)
-
     elapsed = timeit.default_timer() - start_time
+    
     print("Training complete")
     print("Elapsed: ", elapsed)
 
