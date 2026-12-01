@@ -14,8 +14,9 @@ class Logger:
         self.episodes_path = os.path.join(log_dir, "episodes.csv")
         self._open_episode_csv(resume_step)
     
-    def log_episodes(self, step: int, episode_stats):
-        for ret, length in episode_stats:
+    def log_episodes(self, rollout_start_step: int, episode_stats):
+        for ret, length, offset in episode_stats:
+            step = rollout_start_step + offset
             self.writer.add_scalar("charts/episodic_return", ret, step)
             self.writer.add_scalar("charts/episodic_length", length, step)
             self._csv.writerow([step, ret, length])

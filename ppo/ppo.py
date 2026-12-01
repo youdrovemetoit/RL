@@ -106,6 +106,8 @@ def collect_rollout(
              a single rollout's fixed length
         obs: The current observation from env
         return_rms: Controls reward normalisation. If this is set to a valid RunningMeanStd, rewards are normalised
+    Returns:
+        List(return, length, step_offset): where step_offset is the env steps since the start of the rollout
     """
     N = env.num_envs
     r = Rollout()
@@ -113,7 +115,7 @@ def collect_rollout(
     if discounted_return is None:
         discounted_return = np.zeros(N)
 
-    for _ in range(steps):
+    for t in range(steps):
         obs_t = torch.as_tensor(obs, dtype=torch.float32, device=device)  # (N, obs_dim)
         with torch.no_grad():
             dist = actor.dist(obs_t)
@@ -157,7 +159,8 @@ def collect_rollout(
         ep_lens_running += 1
         for i in range(N):
             if done[i]:
-                ep_stats.append((ep_returns_running[i], ep_lens_running[i]))
+                # (t+1)*N is the number of env steps taken
+                ep_stats.append((ep_returns_running[i], ep_lens_running[i], (t + 1) * N))
                 ep_returns_running[i] = 0.0
                 ep_lens_running[i] = 0
 
@@ -480,9 +483,10 @@ class PPOTrainer:
                     gamma=gamma)
             
                 # increase global step counter by the batch size
+                rollout_start_step = self.global_step
                 self.global_step += self.num_envs * rollout_steps
             
-                self.logger.log_episodes(self.global_step, episode_stats)
+                self.logger.log_episodes(rollout_start_step, episode_stats)
 
                 # Do the PPO Update
                 ppo_logs = update_fn(rollout.to_tensors(self.device), self.actor, self.critic, self.opt, trainConfig, ppoConfig)

@@ -1,3 +1,5 @@
+import csv
+import glob
 import os
 import sys
 import tempfile
@@ -13,6 +15,13 @@ from torch.distributions import Categorical
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import ppo
+from ppo.logger import Logger
+
+def read_episodes(log_dir: str):
+    """Read episodes.csv as a list of (step, return, length), skipping the header"""
+    with open(os.path.join(log_dir, "episodes.csv"), newline="") as f:
+        rows = list(csv.reader(f))
+    return [(int(s), float(r), int(l)) for s, r, l in rows[1:]]
 
 # A simple gym environment that returns 1 on every step
 class ConstantEnv(gym.Env):
@@ -136,7 +145,22 @@ class PPOTest(unittest.TestCase):
         
         # Check the advantages
         torch.testing.assert_close(adv, torch.zeros_like(adv))
-        
+
+    def test_collect_rollout_episode_offsets(self):
+        env = ppo.make_envs("ConstantEnv", num_envs=2)
+        self.addCleanup(env.close)
+        obs, _ = env.reset()
+
+        ep_returns_running = np.zeros(env.num_envs)
+        ep_lens_running = np.zeros(env.num_envs, dtype=int)
+
+        *_, ep_stats = ppo.collect_rollout(env, obs, ep_returns_running, ep_lens_running, RandomActor(), ConstantCritic(10.0), steps=25,
+            device="cpu", return_rms=None, discounted_return=np.zeros(env.num_envs), gamma=0.9)
+
+        # Both envs truncate at t=9 and t=19, so the offsets are (t+1)*num_envs = 20 and 40. Returns are the raw rewards (no bootstrap)
+        self.assertEqual([(float(r), int(l), int(o)) for r, l, o in ep_stats],
+                         [(10.0, 10, 20), (10.0, 10, 20), (10.0, 10, 40), (10.0, 10, 40)])
+
     def test_seeding(self):
         env_name = "CartPole-v1"
     
@@ -146,7 +170,11 @@ class PPOTest(unittest.TestCase):
         ppoTrainerConfig.device = "cpu"
         ppoTrainerConfig.network = "test_mlp"
         ppoTrainerConfig.env_id = env_name
-    
+        # Keep logs and checkpoints out of the working directory
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        ppoTrainerConfig.run_dir = tmp.name
+
         trainer1 = ppo.PPOTrainer(ppoTrainerConfig)
     
         trainConfig = ppo.PPOTrainerTrainConfig()
@@ -251,7 +279,20 @@ class PPOTest(unittest.TestCase):
                 self.assertEqual(resumed.opt.param_groups[0]["lr"], 0.0)           # schedule finished, not restarted
                 self.assertFalse(os.path.exists(os.path.join(ckpt_dir("resumed"), f"checkpoint_{2*STEP:09d}.pt")))  # didn't redo update 2
                 self.assertFalse(torch.equal(resumed.actor.state_dict()["net.0.weight"], mid["actor"]["net.0.weight"]))  # it trained
-        
+
+                # 3. Resume into a run_dir that already has logs: rows after the checkpoint step are trimmed, then appended to
+                # Goes last, as it overwrites base's latest.pt
+                base_logs = os.path.join(tmp, "base", "logs", "CartPole-v1", "seed_0")
+                before = read_episodes(base_logs)
+                again = self.make_trainer(os.path.join(tmp, "base"))
+                again.train(self.make_train_config(4*STEP, norm_obs, norm_reward, 2), ppo_config, resume_from=mid_path)
+                after = read_episodes(base_logs)
+                steps = [s for s, _, _ in after]
+                self.assertEqual(steps, sorted(steps))                                                   # never decreases
+                self.assertEqual([r for r in after if r[0] <= 2*STEP], [r for r in before if r[0] <= 2*STEP])  # history kept
+                self.assertLessEqual(max(steps), 4*STEP)
+                self.assertTrue(any(s > 2*STEP for s in steps))                                          # new episodes appended
+
     def test_resume_config_check(self):
         STEP = 64 * 2
         ppo_config = ppo.PPOTrainerPPOUpdateConfig()
@@ -290,6 +331,52 @@ class PPOTest(unittest.TestCase):
             ppo_changed.ent_coef = 0.0
             with self.assertWarnsRegex(ppo.ResumeConfigWarning, "ent_coef"):
                 resume(self.make_train_config(2*STEP, True, False, None), ppo=ppo_changed)
+
+class LoggerTest(unittest.TestCase):
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.log_dir = os.path.join(tmp.name, "logs")
+
+    def make_logger(self, resume_step=None) -> Logger:
+        logger = Logger(self.log_dir, resume_step=resume_step)
+        self.addCleanup(logger.close)  # in case an assert fails first. Windows can't delete open event files
+        return logger
+
+    def test_log_episodes_steps(self):
+        logger = self.make_logger()
+        logger.log_episodes(1000, [(1.0, 5, 20), (2.0, 6, 20), (3.0, 7, 40)])
+        logger.close()
+        self.assertEqual(read_episodes(self.log_dir), [(1020, 1.0, 5), (1020, 2.0, 6), (1040, 3.0, 7)])
+
+    def test_fresh_run_clears_old_logs(self):
+        logger = self.make_logger()
+        logger.log_episodes(0, [(1.0, 5, 20)])
+        logger.close()
+
+        self.make_logger().close()
+        self.assertEqual(read_episodes(self.log_dir), [])
+        self.assertEqual(len(glob.glob(os.path.join(self.log_dir, "events.out.tfevents*"))), 1)
+
+    def test_resume_trims_after_resume_step(self):
+        logger = self.make_logger()
+        logger.log_episodes(0,   [(1.0, 1, 50), (2.0, 2, 100)])
+        logger.log_episodes(100, [(3.0, 3, 50), (4.0, 4, 100)])
+        logger.close()
+        self.assertEqual([s for s, _, _ in read_episodes(self.log_dir)], [50, 100, 150, 200])
+
+        # Resume from a checkpoint at step 100: steps 150 and 200 were logged after it, so are dropped
+        logger = self.make_logger(resume_step=100)
+        logger.log_episodes(100, [(9.0, 9, 50)])
+        logger.close()
+        self.assertEqual(read_episodes(self.log_dir), [(50, 1.0, 1), (100, 2.0, 2), (150, 9.0, 9)])
+
+    def test_resume_missing_csv(self):
+        logger = self.make_logger(resume_step=100)
+        logger.log_episodes(100, [(9.0, 9, 50)])
+        logger.close()
+        self.assertEqual(read_episodes(self.log_dir), [(150, 9.0, 9)])
 
 if __name__ == "__main__":
     unittest.main()
