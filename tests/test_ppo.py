@@ -147,7 +147,7 @@ class PPOTest(unittest.TestCase):
         ppoTrainerConfig.network = "test_mlp"
         ppoTrainerConfig.env_id = env_name
     
-        trainer = ppo.PPOTrainer(ppoTrainerConfig)
+        trainer1 = ppo.PPOTrainer(ppoTrainerConfig)
     
         trainConfig = ppo.PPOTrainerTrainConfig()
         trainConfig.total_steps = 4 * 512
@@ -170,13 +170,15 @@ class PPOTest(unittest.TestCase):
         ppoConfig.vf_coef = 0.5
     
         # Do two runs and check they have the same output when their seeds are the same
-        run = trainer.train(trainConfig, ppoConfig)['returns']
+        info1 = trainer1.train(trainConfig, ppoConfig)
         
-        trainer = ppo.PPOTrainer(ppoTrainerConfig)
-        run2 = trainer.train(trainConfig, ppoConfig)['returns']
+        trainer2 = ppo.PPOTrainer(ppoTrainerConfig)
+        info2 = trainer2.train(trainConfig, ppoConfig)
         
-        self.assertNotEqual(len(run), 0)
-        self.assertEqual(run, run2)
+        self.assertNotEqual(info1["global_step"], 0)
+        self.assertEqual(info1["global_step"], info2["global_step"])
+        
+        self.assertStateDictEqual(trainer1.actor.state_dict(), trainer2.actor.state_dict())
 
     def make_trainer(self, run_dir: str, seed: int=0) -> ppo.PPOTrainer:
         config = ppo.PPOTrainerConfig()
@@ -244,7 +246,7 @@ class PPOTest(unittest.TestCase):
                 self.assertTrue(resumed_info["resumed"])
                 self.assertEqual(resumed_info["start_update"], 2)
                 resumed_ckpt = torch.load(os.path.join(ckpt_dir("resumed"), "latest.pt"), weights_only=False)
-                self.assertEqual(resumed_ckpt["update"], 4)
+                self.assertEqual(resumed_ckpt["next_update"], 4)
                 self.assertEqual(resumed_ckpt["global_step"], 4*STEP)
                 self.assertEqual(resumed.opt.param_groups[0]["lr"], 0.0)           # schedule finished, not restarted
                 self.assertFalse(os.path.exists(os.path.join(ckpt_dir("resumed"), f"checkpoint_{2*STEP:09d}.pt")))  # didn't redo update 2

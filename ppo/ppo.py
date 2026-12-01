@@ -6,13 +6,15 @@ from dataclasses import dataclass, field
 from typing import List, Callable, Dict, Optional
 from collections import deque
 import random
-from .checkpoints import CheckpointManager
+import time
+from .checkpoints import CheckpointManager, get_outputs_path
 from .config import PPOTrainerConfig, PPOTrainerTrainConfig, PPOTrainerPPOUpdateConfig
+from .logger import Logger
 from .networks import NETWORKS
 from .envs import get_env_callback
 from .utils import RunningMeanStd
 
-@dataclass
+@dataclass(slots=True)
 class Rollout:
     """Represents a rollout of several trajectories for one or more environments.
     
@@ -165,9 +167,8 @@ def collect_rollout(
         obs_t = torch.as_tensor(obs, dtype=torch.float32, device=device)
         r.last_value = critic(obs_t).cpu().numpy()   # (N,) now, not scalar
 
-    r.episode_stats = ep_stats
     # Return the rollout and running observation and stats
-    return r, obs, ep_returns_running, ep_lens_running, discounted_return
+    return r, obs, ep_returns_running, ep_lens_running, discounted_return, ep_stats
 
 def compute_gae(
     rewards: torch.Tensor,
@@ -375,14 +376,14 @@ class PPOTrainer:
 
         # Create the actor/critic architectures
         if self.network not in NETWORKS:
-            raise KeyError(f"Unknown network '{self.network}'. Registered: {list(NETWORKS)}. "
-                           "Did you import the module that registers it?")
+            raise KeyError(f"Unknown network '{self.network}'. Registered: {list(NETWORKS)}. Did you import the module that registers it?")
         self.actor, self.critic = NETWORKS[self.network](self.env.single_observation_space, self.env.single_action_space, **self.network_kwargs)
         self.actor.to(self.device)
         self.critic.to(self.device)
         
         # Create the checkpoint manager
         self.checkpoint_manager = CheckpointManager(self)
+
     
     def train(self,
         trainConfig: PPOTrainerTrainConfig,
@@ -427,9 +428,6 @@ class PPOTrainer:
         total_params = list(dict.fromkeys([*self.actor.parameters(), *self.critic.parameters()]))
         self.opt = torch.optim.Adam(total_params,  lr=lr, eps=adam_eps)
         
-        all_returns: List[float] = []
-        all_lengths: List[int] = []
-        recent = deque(maxlen=20)
         n_updates = total_steps // (rollout_steps * self.num_envs)
     
         # Create learning rate schedulers for the optimisers
@@ -441,10 +439,17 @@ class PPOTrainer:
         # Setup normalised observations if desired
         self.obs_rms = RunningMeanStd(self.env.single_observation_space.shape) if normalise_observations else None
         
+        # The total number of steps we have taken, rollout_steps * num_envs
+        self.global_step = 0
+        
         # Resume from a checkpoint if we are given one. start_update is 0 if not resuming
         is_resuming, start_update = self.checkpoint_manager.try_resume_from(resume_from)
         if verbose and is_resuming:
             print("Resuming from checkpoint: ", resume_from)
+        
+        # Create the logger
+        log_dir = get_outputs_path(self.run_dir, "logs", self.env_id, self.seed)
+        self.logger = Logger(log_dir, resume_step=self.global_step if is_resuming else None)
         
         # These must be maintained over multiple rollouts, as one rollout length may not be enough to contain a single trajectory
         next_obs, _ = self.env.reset(seed=self.seed)  # shape (N, obs_dim), seed is auto expanded to seed+i for each vector env
@@ -452,50 +457,57 @@ class PPOTrainer:
         self.ep_returns_running = np.zeros(self.env.num_envs)
         self.ep_lens_running = np.zeros(self.env.num_envs, dtype=int)
         self.discounted_return = np.zeros(self.env.num_envs)
+        
+        start_time = time.time()
+        start_step = self.global_step
 
-        for update in range(start_update, n_updates):
-            # Collect a fixed length rollout (number of trajectories, with the last one truncated), for each environment
-            rollout, self.next_obs, self.ep_returns_running, self.ep_lens_running, self.discounted_return = collect_rollout(
-                env=self.env,
-                obs=self.next_obs,
-                ep_returns_running=self.ep_returns_running,
-                ep_lens_running=self.ep_lens_running,
-                actor=self.actor,
-                critic=self.critic,
-                steps=rollout_steps,
-                device=self.device,
-                return_rms=self.return_rms,
-                obs_rms=self.obs_rms,
-                obs_clip=obs_clip,
-                discounted_return=self.discounted_return,
-                gamma=gamma)
-                
-            for ep_ret, ep_len in rollout.episode_stats:
-                all_returns.append(ep_ret)
-                all_lengths.append(ep_len)
-                recent.append(ep_ret)
-
-            # Do the PPO Update
-            logs = update_fn(rollout.to_tensors(self.device), self.actor, self.critic, self.opt, trainConfig, ppoConfig)
-
-            # Log stats
-            if verbose and (update % max(1, n_updates // 20) == 0 or update == n_updates - 1):
-                steps_seen = (update + 1) * rollout_steps * self.env.num_envs
-                recent_mean = np.mean(recent) if recent else float('nan')
-                log_str = " ".join(f"{k}={v:.3f}" for k, v in (logs or {}).items())
-                print(f"[{update+1:>4}/{n_updates},lr={self.lr_scheduler.get_last_lr()[0]:.2e}] steps={steps_seen:>6}  "
-                      f"recent_ret={recent_mean:6.1f}  {log_str}")
-          
-            # Update learning rate schedulers
-            self.lr_scheduler.step()
+        try:
+            for update in range(start_update, n_updates):
+                # Collect a fixed length rollout (number of trajectories with the last one truncated), for each environment
+                rollout, self.next_obs, self.ep_returns_running, self.ep_lens_running, self.discounted_return, episode_stats = collect_rollout(
+                    env=self.env,
+                    obs=self.next_obs,
+                    ep_returns_running=self.ep_returns_running,
+                    ep_lens_running=self.ep_lens_running,
+                    actor=self.actor,
+                    critic=self.critic,
+                    steps=rollout_steps,
+                    device=self.device,
+                    return_rms=self.return_rms,
+                    obs_rms=self.obs_rms,
+                    obs_clip=obs_clip,
+                    discounted_return=self.discounted_return,
+                    gamma=gamma)
             
-            # Intermediate checkpoint
-            if checkpoint_every is not None and (update + 1) % checkpoint_every == 0:
-                global_step = (update + 1) * rollout_steps * self.num_envs
-                self.checkpoint_manager.checkpoint(f"checkpoint_{global_step:09d}.pt", update, rollout_steps)
+                # increase global step counter by the batch size
+                self.global_step += self.num_envs * rollout_steps
+            
+                self.logger.log_episodes(self.global_step, episode_stats)
+
+                # Do the PPO Update
+                ppo_logs = update_fn(rollout.to_tensors(self.device), self.actor, self.critic, self.opt, trainConfig, ppoConfig)
+            
+                sps = (self.global_step - start_step) / (time.time() - start_time)
+                self.logger.log_update(self.global_step, ppo_logs, self.lr_scheduler.get_last_lr()[0], sps)
+
+                # Log stats
+                if verbose and (update % max(1, n_updates // 20) == 0 or update == n_updates - 1):
+                    recent_mean = np.mean(self.logger.recent) if self.logger.recent else float('nan')
+                    log_str = " ".join(f"{k}={v:.3f}" for k, v in (ppo_logs or {}).items())
+                    print(f"[{update+1:>4}/{n_updates},lr={self.lr_scheduler.get_last_lr()[0]:.2e}] steps={self.global_step:>6}  "
+                          f"recent_ret={recent_mean:6.1f}  {log_str}")
+          
+                # Update learning rate schedulers
+                self.lr_scheduler.step()
+            
+                # Intermediate checkpoint
+                if checkpoint_every is not None and (update + 1) % checkpoint_every == 0:
+                    self.checkpoint_manager.checkpoint(f"checkpoint_{self.global_step:09d}.pt", update)
+        finally:
+            self.logger.close()
 
         # Save final checkpoint
-        self.checkpoint_manager.checkpoint("checkpoint_final.pt", n_updates-1, rollout_steps)
+        self.checkpoint_manager.checkpoint("checkpoint_final.pt", n_updates-1)
         
         self.env.close()
-        return {'returns': all_returns, 'lengths': all_lengths, 'resumed': is_resuming, 'start_update': start_update}
+        return {'global_step': self.global_step, 'resumed': is_resuming, 'start_update': start_update, 'log_dir': log_dir}

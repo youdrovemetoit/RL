@@ -1,4 +1,4 @@
-from .networks import layer_init, SimpleActor, SimpleCritic, CNNEncoder, VisionActor, VisionCritic
+from .networks import register_network, layer_init, SimpleActor, SimpleCritic, CNNEncoder, VisionActor, VisionCritic
 from .checkpoints import CheckpointManager, ResumeConfigWarning
 from .config import PPOTrainerConfig, PPOTrainerTrainConfig, PPOTrainerPPOUpdateConfig, DEFAULT_DEVICE, configsToJson, configsFromJson
 from .envs import get_env_callback

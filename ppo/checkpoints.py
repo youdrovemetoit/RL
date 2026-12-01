@@ -20,15 +20,25 @@ RESUME_IGNORE = {
     "trainConfig": {"verbose", "checkpoint_every"},
 }
 
+# TODO: Move this to utils.py when we merge
+def get_outputs_path(
+    run_dir: str,
+    outputs_type: str,  # "checkpoints", "logs", etc
+    env_id: str,
+    seed: int):
+        run_dir = "." if run_dir is None else run_dir
+        
+        # Sanitise only the env id (e.g. "ale_py:Breakout-v5"); run_dir may be an absolute Windows path like "C:\..."
+        env_dir = env_id.replace(':', '_')
+        outputs_path = os.path.join(run_dir, outputs_type, env_dir, f"seed_{seed}")
+        return outputs_path
+
 class CheckpointManager():
     def __init__(self, trainer):
         self.trainer = trainer
-
-        # Make space for checkpointing
-        run_dir = "." if self.trainer.run_dir is None else self.trainer.run_dir
-        # Sanitise only the env id (e.g. "ale_py:Breakout-v5"); run_dir may be an absolute Windows path like "C:\..."
-        env_dir = self.trainer.env_id.replace(':', '_')
-        self.checkpoints_path = os.path.join(run_dir, "checkpoints", env_dir, f"seed_{self.trainer.seed}")
+        
+        # Create the output directory
+        self.checkpoints_path = get_outputs_path(self.trainer.run_dir, "checkpoints", self.trainer.env_id, self.trainer.seed)
         os.makedirs(self.checkpoints_path, exist_ok=True)
 
     def try_resume_from(self, resume_from: Optional[str]) -> tuple[bool, int]:
@@ -44,12 +54,12 @@ class CheckpointManager():
 
         return is_resuming, start_update
 
-    def checkpoint(self, name, update, rollout_steps):
+    def checkpoint(self, name, update):
         latest = os.path.join(self.checkpoints_path, "latest.pt")
-        self._save_checkpoint(latest, update=update, rollout_steps=rollout_steps)
+        self._save_checkpoint(latest, update=update)
         shutil.copyfile(latest, os.path.join(self.checkpoints_path, name))
 
-    def _save_checkpoint(self, path, update, rollout_steps):
+    def _save_checkpoint(self, path, update):
         checkpoint = {
             "actor":        self.trainer.actor.state_dict(),
             "critic":       self.trainer.critic.state_dict(),
@@ -57,8 +67,8 @@ class CheckpointManager():
             "lr_scheduler": self.trainer.lr_scheduler.state_dict(),
             "obs_rms":      self.trainer.obs_rms.state_dict() if self.trainer.obs_rms else None,
             "return_rms":   self.trainer.return_rms.state_dict() if self.trainer.return_rms else None,
-            "update":       update + 1,
-            "global_step":  (update + 1) * rollout_steps * self.trainer.num_envs,
+            "next_update":  update + 1,
+            "global_step":  self.trainer.global_step,
             "config":       self._config_snapshot()
         }
         # Save to temp path and replace to reduce the risk of OS restarts while saving large models
@@ -76,12 +86,12 @@ class CheckpointManager():
             self.trainer.obs_rms.load_state_dict(c["obs_rms"])
         if self.trainer.return_rms is not None:
             self.trainer.return_rms.load_state_dict(c["return_rms"])
+        self.trainer.global_step = c["global_step"]
 
-        start_update = c["update"]
-        global_step = c["global_step"]
+        next_update = c["next_update"]
         config = c["config"]
 
-        return start_update
+        return next_update
 
     def _config_snapshot(self):
         as_dict = lambda cfg: {k: v for k, v in dataclasses.asdict(cfg).items() if not callable(v)}
